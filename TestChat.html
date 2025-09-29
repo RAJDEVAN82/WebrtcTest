@@ -1,0 +1,117 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>WebRTC minimal (manual signaling)</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 880px; margin: 24px auto; }
+  textarea { width: 100%; height: 140px; font-family: ui-monospace, SFMono-Regular, monospace; }
+  button { margin: 6px 6px 6px 0; padding: 8px 12px; }
+  video { width: 48%; background: #000; border-radius: 8px; }
+</style>
+
+<h1>WebRTC Minimal — Manual Signaling</h1>
+
+<div>
+  <button id="btnCamera">Start camera</button>
+  <button id="btnOffer" disabled>Create offer</button>
+  <button id="btnAnswer" disabled>Create answer</button>
+  <button id="btnSetRemote" disabled>Set remote description</button>
+</div>
+
+<h3>Local SDP</h3>
+<textarea id="localSdp" placeholder="Your offer/answer will appear here"></textarea>
+
+<h3>Remote SDP</h3>
+<textarea id="remoteSdp" placeholder="Paste the other peer's SDP here"></textarea>
+
+<h3>Data channel</h3>
+<input id="msg" placeholder="Type message…" />
+<button id="send" disabled>Send</button>
+<pre id="log"></pre>
+
+<div style="display:flex; gap:4%; margin-top:16px;">
+  <video id="localVideo" autoplay muted playsinline></video>
+  <video id="remoteVideo" autoplay playsinline></video>
+</div>
+
+<script>
+  const iceServers = [{ urls: ["stun:stun.l.google.com:19302"] }]; // add TURN for production
+  let pc, dataChannel, localStream;
+
+  const $ = id => document.getElementById(id);
+  const log = (...args) => { $("log").textContent += args.join(" ") + "\n"; };
+
+  $("btnCamera").onclick = async () => {
+    localStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+    $("localVideo").srcObject = localStream;
+    setupPeer();
+    $("btnOffer").disabled = false;
+    $("btnSetRemote").disabled = false;
+  };
+
+  function setupPeer() {
+    pc = new RTCPeerConnection({ iceServers });
+    localStream.getTracks().forEach(t => pc.addTrack(t, localStream));
+
+    // Data channel (if this tab is the "offerer")
+    dataChannel = pc.createDataChannel("chat");
+    setupDataChannel(dataChannel);
+
+    pc.ondatachannel = (e) => setupDataChannel(e.channel);
+
+    pc.ontrack = (e) => {
+      $("remoteVideo").srcObject = e.streams[0];
+    };
+
+    pc.onconnectionstatechange = () => log("pc.state:", pc.connectionState);
+
+    // Wait for ICE to finish so the SDP is complete (no trickle for simplicity)
+    async function waitForIceComplete() {
+      if (pc.iceGatheringState === "complete") return;
+      await new Promise(resolve => {
+        pc.addEventListener("icegatheringstatechange", () => {
+          if (pc.iceGatheringState === "complete") resolve();
+        });
+      });
+    }
+
+    // Hook up buttons that depend on 'pc'
+    $("btnOffer").onclick = async () => {
+      const offer = await pc.createOffer({ offerToReceiveAudio: true, offerToReceiveVideo: true });
+      await pc.setLocalDescription(offer);
+      await waitForIceComplete();
+      $("localSdp").value = JSON.stringify(pc.localDescription);
+      $("btnAnswer").disabled = true; // this side is the offerer
+    };
+
+    $("btnAnswer").onclick = async () => {
+      // Only enabled on the answering side after setting remote offer
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+      await waitForIceComplete();
+      $("localSdp").value = JSON.stringify(pc.localDescription);
+    };
+
+    $("btnSetRemote").onclick = async () => {
+      const remote = $("remoteSdp").value.trim();
+      if (!remote) return alert("Paste the remote SDP first.");
+      const desc = JSON.parse(remote);
+      await pc.setRemoteDescription(desc);
+      // If we just set an offer, this tab is the answerer
+      if (desc.type === "offer") {
+        $("btnAnswer").disabled = false;
+      }
+    };
+  }
+
+  function setupDataChannel(ch) {
+    dataChannel = ch;
+    ch.onopen = () => { $("send").disabled = false; log("[dc] open"); };
+    ch.onclose = () => { $("send").disabled = true; log("[dc] closed"); };
+    ch.onmessage = (e) => log("[peer]", e.data);
+
+    $("send").onclick = () => {
+      const m = $("msg").value;
+      if (m) { ch.send(m); log("[you]", m); $("msg").value = ""; }
+    };
+  }
+</script>
